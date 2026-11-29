@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import os
 from pathlib import Path
 from typing import Any
 
@@ -10,7 +11,9 @@ import streamlit as st
 
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = APP_DIR / "data"
-CORE_FILE = DATA_DIR / "Diseases_and_Symptoms_dataset.csv"
+CORE_FILENAME = "Diseases_and_Symptoms_dataset.csv"
+REFERENCE_FILENAMES = ["description.csv", "medications.csv", "precautions.csv", "diets.csv", "workout.csv"]
+KAGGLE_DATASET = "behzadhassan/sympscan-symptomps-to-disease"
 SOURCE_URL = "https://www.kaggle.com/datasets/behzadhassan/sympscan-symptomps-to-disease"
 
 st.set_page_config(page_title="SympViz | Disease & Symptom Explorer", page_icon="🩺", layout="wide")
@@ -48,9 +51,54 @@ def parse_items(value: Any) -> list[str]:
     return [text]
 
 
-@st.cache_data(show_spinner="Loading the symptom dataset...")
+@st.cache_data(show_spinner="Downloading SympScan from Kaggle on first use...")
+def download_kaggle_dataset() -> str:
+    """Download the public dataset through KaggleHub and return its cached path."""
+    token = os.getenv("KAGGLE_API_TOKEN", "").strip()
+    try:
+        token = token or str(st.secrets.get("KAGGLE_API_TOKEN", "")).strip()
+    except Exception:
+        # A local secrets file is optional for public datasets that allow anonymous access.
+        pass
+    if token:
+        os.environ["KAGGLE_API_TOKEN"] = token
+    try:
+        import kagglehub
+    except ImportError as exc:
+        raise RuntimeError("KaggleHub is missing. Install requirements.txt and restart the app.") from exc
+    return str(kagglehub.dataset_download(KAGGLE_DATASET))
+
+
+def locate_data_file(filename: str, remote_root: Path | None) -> Path:
+    local_path = DATA_DIR / filename
+    if local_path.is_file():
+        return local_path
+    if remote_root is None:
+        remote_root = Path(download_kaggle_dataset())
+    matches = [p for p in remote_root.rglob("*") if p.is_file() and p.name.casefold() == filename.casefold()]
+    if not matches:
+        raise FileNotFoundError(f"Could not find {filename} in the downloaded Kaggle dataset.")
+    return matches[0]
+
+
+@st.cache_data(show_spinner="Loading SympScan data...")
 def load_app_data():
-    core = pd.read_csv(CORE_FILE, low_memory=False)
+    # Local copies in data/ are used when present. Otherwise, retrieve the source files from Kaggle.
+    remote_root: Path | None = None
+
+    def get_file(filename: str) -> Path:
+        nonlocal remote_root
+        local_path = DATA_DIR / filename
+        if local_path.is_file():
+            return local_path
+        if remote_root is None:
+            remote_root = Path(download_kaggle_dataset())
+        matches = [p for p in remote_root.rglob("*") if p.is_file() and p.name.casefold() == filename.casefold()]
+        if not matches:
+            raise FileNotFoundError(f"Could not find {filename} in the Kaggle dataset files.")
+        return matches[0]
+
+    core = pd.read_csv(get_file(CORE_FILENAME), low_memory=False)
     core.columns = [str(c).strip() for c in core.columns]
     disease_col = "diseases"
     if disease_col not in core.columns:
@@ -67,26 +115,15 @@ def load_app_data():
     matrix.index.name = "Disease"
 
     def read_reference(filename: str) -> pd.DataFrame:
-        path = DATA_DIR / filename
-        if not path.exists():
-            return pd.DataFrame()
-        frame = pd.read_csv(path, low_memory=False)
+        frame = pd.read_csv(get_file(filename), low_memory=False)
         if "Disease" in frame.columns:
             frame["_key"] = frame["Disease"].map(normalize_name)
         return frame
 
-    references = {name: read_reference(name) for name in [
-        "description.csv", "medications.csv", "precautions.csv", "diets.csv", "workout.csv"
-    ]}
+    references = {name: read_reference(name) for name in REFERENCE_FILENAMES}
     counts_by_key = counts.set_index("_key")["Records"]
     return core, symptoms, matrix, labels, counts_by_key, references
 
-
-try:
-    data, symptom_cols, symptom_matrix, disease_labels, records_by_key, refs = load_app_data()
-except Exception as exc:
-    st.error(f"Could not load the included data files: {exc}")
-    st.stop()
 
 st.markdown("""
 <div class="hero">
@@ -103,6 +140,7 @@ st.sidebar.markdown("---")
 st.sidebar.markdown("**Use note**")
 st.sidebar.caption("SympViz is for exploring dataset patterns. It does not diagnose conditions or recommend treatment.")
 st.sidebar.markdown(f"[SympScan dataset source]({SOURCE_URL})")
+st.sidebar.caption("Data are cached after the first download. Add a Kaggle token in Streamlit Secrets only if Kaggle requires authentication.")
 st.markdown('<div class="note"><b>For data exploration only.</b> Symptom matches and companion guidance are reproduced from the source files. They are not clinical diagnoses or personalized medical advice.</div>', unsafe_allow_html=True)
 
 # Small reference lookups, keyed by normalized disease name.
