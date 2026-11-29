@@ -125,6 +125,14 @@ def load_app_data():
     return core, symptoms, matrix, labels, counts_by_key, references
 
 
+try:
+    data, symptom_cols, symptom_matrix, disease_labels, records_by_key, refs = load_app_data()
+except Exception as exc:
+    st.error(f"Could not load SympViz data: {exc}")
+    st.info("The app downloads the public dataset from Kaggle on first use. If access requires authentication, add KAGGLE_API_TOKEN to Streamlit Secrets. Never commit the token to GitHub.")
+    st.stop()
+
+
 st.markdown("""
 <div class="hero">
   <h1>SympViz</h1>
